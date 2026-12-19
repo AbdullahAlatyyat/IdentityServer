@@ -2,7 +2,7 @@
 
 This repository contains an updated version of **IdentityServer4** for **.NET 10** — a fully working authentication and authorization framework supporting OAuth2 and OpenID Connect.
 
-> ⚠️ IdentityServer4 itself is no longer maintained in its original form. This fork/updated project targets .NET 10 and continues IdentityServer4‑style features for modern .NET apps. :contentReference[oaicite:0]{index=0}
+> ⚠️ IdentityServer4 itself is no longer maintained in its original form. This fork/updated project targets .NET 10 and continues IdentityServer4‑style features for modern .NET apps.
 
 ## Overview
 
@@ -30,8 +30,71 @@ This version has been updated **to compile and run on .NET 10** and includes any
 ### Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)  
-- Visual Studio 2022 / Visual Studio Code / JetBrains Rider  
-- Optional: a database (SQL Server/PostgreSQL) for persisted grants & config stores
+- Visual Studio 2026 (18.0 or later) / Visual Studio Code / JetBrains Rider  
+- Optional: a database supported by EF Core, for persisted grants & config stores
+
+### Add it to your app
+
+The libraries aren't published to NuGet. Reference the projects from your ASP.NET Core app:
+
+```bash
+dotnet add reference path/to/IdentityServer/IdentityServer.csproj
+```
+
+For the EF Core stores, also reference `IdentityServer.EntityFramework/IdentityServer.EntityFramework.csproj`.
+
+### Minimal setup (in-memory configuration)
+
+```csharp
+using IdentityServer4.Models;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddIdentityServer()
+    .AddInMemoryIdentityResources(new IdentityResource[]
+    {
+        new IdentityResources.OpenId(),
+        new IdentityResources.Profile(),
+    })
+    .AddInMemoryApiScopes(new[] { new ApiScope("api1") })
+    .AddInMemoryClients(new[]
+    {
+        new Client
+        {
+            ClientId = "machine-client",
+            AllowedGrantTypes = GrantTypes.ClientCredentials,
+            ClientSecrets = { new Secret("change-me".Sha256()) },
+            AllowedScopes = { "api1" },
+        },
+    })
+    .AddDeveloperSigningCredential(); // development only: use AddSigningCredential(...) in production
+
+var app = builder.Build();
+
+app.UseIdentityServer();
+
+app.Run();
+```
+
+The discovery document is then served at `/.well-known/openid-configuration`, and the client above can request a token from `/connect/token`.
+
+### Database-backed stores (EF Core)
+
+Replace the `AddInMemory...` calls with the EF Core stores and your EF Core database provider:
+
+```csharp
+builder.Services.AddIdentityServer()
+    .AddConfigurationStore(options =>
+        options.ConfigureDbContext = db => db.UseSqlServer(connectionString)) // or another EF Core provider
+    .AddOperationalStore(options =>
+    {
+        options.ConfigureDbContext = db => db.UseSqlServer(connectionString);
+        options.EnableTokenCleanup = true;
+    })
+    .AddSigningCredential(signingCertificate);
+```
+
+This repository doesn't ship EF Core migrations, so create them in your app for `ConfigurationDbContext` and `PersistedGrantDbContext`.
 
 ## Security fixes
 
@@ -48,6 +111,8 @@ Behavior changes to be aware of:
 
 - **mTLS**: register the certificate handler, e.g. `services.AddAuthentication().AddCertificate()`. Clients that use a self-signed certificate must use an `X509Thumbprint` secret (with `AllowedCertificateTypes` including `SelfSigned`) or a CA-issued certificate.
 - **AutoMapper profiles** (`ClientMapperProfile`, `ApiResourceMapperProfile`, ...) no longer exist. Use the `ToModel()` / `ToEntity()` extension methods.
+- **`ISystemClock` replaced by `TimeProvider`**: ASP.NET Core marked `ISystemClock` obsolete in .NET 8. Classes that took an `ISystemClock` in their constructor (`DefaultTokenService`, `TokenValidator`, `DefaultRefreshTokenService`, ...) now take a `TimeProvider`, so subclasses must update their constructors. `LocalApiAuthenticationHandler` no longer takes a clock. `AddIdentityServer()` registers `TimeProvider.System` unless you've registered your own. In tests you can register a fake one, for example `FakeTimeProvider` from `Microsoft.Extensions.TimeProvider.Testing`. Unlike `SystemClock`, `TimeProvider` doesn't round down to whole seconds.
+- **`X509CertificateBase64` client secrets** are now loaded with `X509CertificateLoader.LoadCertificate`, so they must contain a public X.509 certificate (DER or PEM). The old constructor also accepted a PKCS#12/PFX blob; that is now rejected.
 
 Advisories for Duende-only features (DPoP, PAR, SAML, server-side sessions) don't apply, because those features aren't in this codebase.
 
